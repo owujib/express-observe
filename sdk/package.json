@@ -1,6 +1,6 @@
 {
  "name": "@owujib/express-observe",
- "version": "0.0.2",
+ "version": "0.0.3",
  "description": "A database-agnostic Observability SDK for Express, with adapters for Mongo, Sequelize, TypeORM, Prisma, and REST.",
  "keywords": [
   "telemetry",
