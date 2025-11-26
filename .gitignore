@@ -1,0 +1,4 @@
+./sdk/dist
+./sdk/node_modules/
+./example-host/node_modules/
+./example-host/node_modules/
