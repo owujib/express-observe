@@ -1,132 +1,143 @@
-import express from 'express';
-// import { ObservabilitySDK } from '@owujib/express-observe/dist';
-// import { MongoAdapter } from '@owujib/express-observe/dist/adapters/mongo.adapter';
-// import { SequelizeAdapter } from '@owujib/express-observe/dist/adapters/sequelize.adapter';
-// import { TypeORMAdapter } from '@owujib/express-observe/dist/adapters/typeorm.adapter';
-// import { PrismaAdapter } from '@owujib/express-observe/dist/adapters/prisma.adapter';
-// import { RestAdapter } from '@owujib/express-observe/dist/adapters/rest.adapter';
-import { ObservabilitySDK } from '../../sdk/dist';
-import { MongoAdapter } from '../../sdk/dist/adapters/mongo.adapter';
-import { SequelizeAdapter } from '../../sdk/dist/adapters/sequelize.adapter';
-import { TypeORMAdapter } from '../../sdk/dist/adapters/typeorm.adapter';
-import { PrismaAdapter } from '../../sdk/dist/adapters/prisma.adapter';
-import { RestAdapter } from '../../sdk/dist/adapters/rest.adapter';
+import express from "express";
+import { ObservabilitySDK } from "../../sdk/dist";
+import { MongoAdapter } from "../../sdk/dist/adapters/mongo.adapter";
+import { SequelizeAdapter } from "../../sdk/dist/adapters/sequelize.adapter";
+import { TypeORMAdapter } from "../../sdk/dist/adapters/typeorm.adapter";
+import { PrismaAdapter } from "../../sdk/dist/adapters/prisma.adapter";
+import { RestAdapter } from "../../sdk/dist/adapters/rest.adapter";
+import { MemoryAdapter } from "../../sdk/dist/adapters/memory.adapter";
+import { mountObservabilityDashboard } from "../../sdk/dist/dashboard";
 
 /* DB imports - host app owns connections & models */
-import { connectMongoose } from './db/mongoose';
-import { Log as MongooseLog } from './model/mongoose.Log';
-import { createSequelize } from './db/sequelize';
-import { defineLogModel } from './model/sequelize.Log';
-import { createTypeORMDataSource } from './db/typeorm';
-import { LogEntity } from './model/typeorm.Log';
-import { PrismaClient } from '@prisma/client';
-// import { mountObservabilityDashboard } from '@owujib/express-observe/dist/dashboard';
-import { mountObservabilityDashboard } from '../../sdk/dist/dashboard';
-import 'dotenv/config';
+import { connectMongoose } from "./db/mongoose";
+import { Log as MongooseLog } from "./model/mongoose.Log";
+import { createSequelize } from "./db/sequelize";
+import { defineLogModel } from "./model/sequelize.Log";
+import { createTypeORMDataSource } from "./db/typeorm";
+import { LogEntity } from "./model/typeorm.Log";
+import { PrismaClient } from "@prisma/client";
+import "dotenv/config";
 
-const PORT = process.env.PORT || 5500;
-const ADAPTER = process.env.OBS_ADAPTER || 'mongo'; // "mongo" | "sequelize" | "typeorm" | "prisma" | "rest"
+const PORT = process.env.PORT || 5501;
+const ADAPTER = process.env.OBS_ADAPTER || "memory"; // "memory" | "mongo" | "sequelize" | "typeorm" | "prisma" | "rest"
 
 async function main() {
- const app = express();
- app.use(express.json());
+  const app = express();
+  app.use(express.json());
 
- let adapter: any;
+  let adapter: any;
 
- if (ADAPTER === 'mongo') {
-  const mongoose = await connectMongoose('mongodb://root:rootpassword@localhost:27019/admin');
-  adapter = new MongoAdapter(MongooseLog);
- } else if (ADAPTER === 'sequelize') {
-  const sequelize = createSequelize('mysql://app_user:app_password@localhost:3305/app_db');
-  // const sequelize = createSequelize('postgres://app_user:app_password@localhost:3305/app_db');
-  const LogModel = defineLogModel(sequelize);
-  // await sequelize.sync();
-  adapter = new SequelizeAdapter(LogModel);
- } else if (ADAPTER === 'typeorm') {
-  const ds = await createTypeORMDataSource();
-  const repo = ds.getRepository(LogEntity);
-  adapter = new TypeORMAdapter(repo);
- } else if (ADAPTER === 'prisma') {
-  const prisma = new PrismaClient();
-  await prisma.$connect();
-  adapter = new PrismaAdapter(prisma);
- } else if (ADAPTER === 'rest') {
-  const endpoint = process.env.REST_ENDPOINT || 'http://localhost:6000';
-  adapter = new RestAdapter(endpoint, process.env.REST_API_KEY);
-  console.log('Using REST adapter ->', endpoint);
- } else {
-  throw new Error('Unknown adapter: ' + ADAPTER);
- }
+  if (ADAPTER === "memory") {
+    adapter = new MemoryAdapter();
+  } else if (ADAPTER === "mongo") {
+    await connectMongoose(
+      process.env.MONGO_URL || "mongodb://root:rootpassword@localhost:27019/admin",
+    );
+    adapter = new MongoAdapter(MongooseLog);
+  } else if (ADAPTER === "sequelize") {
+    const sequelize = createSequelize(
+      process.env.MYSQL_URL || "mysql://app_user:app_password@localhost:3305/app_db",
+    );
+    const LogModel = defineLogModel(sequelize);
+    // await sequelize.sync();
+    adapter = new SequelizeAdapter(LogModel);
+  } else if (ADAPTER === "typeorm") {
+    const ds = await createTypeORMDataSource();
+    adapter = new TypeORMAdapter(ds.getRepository(LogEntity));
+  } else if (ADAPTER === "prisma") {
+    const prisma = new PrismaClient();
+    await prisma.$connect();
+    adapter = new PrismaAdapter(prisma);
+  } else if (ADAPTER === "rest") {
+    // collector mode: ship events to a central service that runs the dashboard
+    const endpoint = process.env.REST_ENDPOINT || "http://localhost:6000/observability";
+    adapter = new RestAdapter(endpoint, { apiKey: process.env.REST_API_KEY });
+    console.log("Using REST adapter ->", endpoint);
+  } else {
+    throw new Error("Unknown adapter: " + ADAPTER);
+  }
 
- // create sdk and attach its middleware to host express app
- const sdk = new ObservabilitySDK({
-  appName: process.env.APP_NAME || 'example-host',
-  adapter,
-  ignoreRoutes: ['/health', '/observability/api/logs', '/observability'],
- });
+  const sdk = new ObservabilitySDK({
+    appName: process.env.APP_NAME || "example-host",
+    adapter,
+    ignoreRoutes: ["/health"],
+    redactBodyFields: ["password", "token"],
+    retentionDays: 14,
+    onError: (err) => console.error("[observe]", err),
+  });
 
- app.use(sdk.middleware());
+  app.use(sdk.middleware());
 
- mountObservabilityDashboard(app, adapter);
+  mountObservabilityDashboard(app, adapter, {
+    users: [
+      {
+        username: process.env.DASHBOARD_USER || "admin",
+        password: process.env.DASHBOARD_PASS || "change-me",
+        role: "admin",
+      },
+      {
+        username: process.env.OBSERVE_USER || "observer",
+        password: process.env.OBSERVE_PASS || "observe-me",
+        role: "viewer", // sees traffic & errors, never request/response payloads
+      },
+    ],
+    // or plug into the host app's own auth instead (return a role or true):
+    // auth: (req) => (req.session?.user?.isAdmin ? "admin" : "viewer"),
+    ingestKey: process.env.REST_API_KEY,
+  });
 
- //  app.use('/observability/api', createObservabilityRoutes(adapter));
+  app.get("/health", (_req, res) => res.json({ ok: true }));
 
- app.get('/health', (_req, res) => res.json({ ok: true }));
+  // sample app endpoints
+  app.get("/", (req, res) => res.send("Hello from example host"));
+  app.post("/login", (req, res) => res.json({ ok: true })); // body is captured with password redacted
+  app.get("/error", () => {
+    throw new Error("example error");
+  });
+  app.get("/slow", async (_req, res) => {
+    await new Promise((r) => setTimeout(r, 300));
+    res.json({ slow: true });
+  });
 
- // sample app endpoints
- app.get('/', (req, res) => res.send('Hello from example host'));
- app.get('/error', () => {
-  throw new Error('example error');
- });
+  // a route that runs a tracked background job inside the request's trace
+  app.get("/report", async (_req, res) => {
+    const rows = await sdk.trackJob("build-report", async () => {
+      await new Promise((r) => setTimeout(r, 120));
+      return [1, 2, 3];
+    });
+    res.json({ rows });
+  });
 
- app.use((req, res, next) =>
-  res.status(404).json({
-   message: 'Could not find route',
-  }),
- );
+  // scheduled task: every run is recorded as a "schedule" event
+  const cleanup = sdk.trackCron("*/1 * * * *", "demo-cleanup", async () => {
+    await new Promise((r) => setTimeout(r, 50));
+  });
+  setInterval(() => void cleanup().catch(() => {}), 60_000).unref();
 
- app.use(sdk.errorHandler());
+  app.use((req, res) =>
+    res.status(404).json({ message: "Could not find route" }),
+  );
 
- app.listen(PORT, () => {
-  console.log(`Example host listening on http://localhost:${PORT} (adapter=${ADAPTER})`);
- });
+  app.use(sdk.errorHandler());
+  app.use((err: any, _req: any, res: any, _next: any) =>
+    res.status(500).json({ message: err?.message ?? "Internal error" }),
+  );
+
+  const server = app.listen(PORT, () => {
+    console.log(
+      `Example host listening on http://localhost:${PORT} (adapter=${ADAPTER})`,
+    );
+    console.log(`Dashboard: http://localhost:${PORT}/observability`);
+  });
+
+  // flush buffered telemetry on shutdown
+  process.on("SIGINT", async () => {
+    await sdk.shutdown();
+    server.close(() => process.exit(0));
+  });
 }
 
 main().catch((err) => {
- console.error(err);
- process.exit(1);
+  console.error(err);
+  process.exit(1);
 });
-
-//use custom
-/**
-import express from 'express';
-import { fileURLToPath } from 'url';
-
-export function createObservabilityRoutes(adapter: any) {
- const router = express.Router();
-
- router.get('/logs', async (req, res) => {
-  try {
-   const { appName, limit } = req.query;
-   let logs;
-   if (appName && adapter.getByAppName) logs = await adapter.getByAppName(String(appName), Number(limit) || 100);
-   else if (adapter.getAll) logs = await adapter.getAll(Number(limit) || 100);
-   else logs = [];
-   res.json(logs);
-  } catch (err: any) {
-   res.status(500).json({ error: err.message });
-  }
- });
-
- router.post('/logs', async (req, res) => {
-  try {
-   await adapter.save(req.body);
-   res.status(201).json({ success: true });
-  } catch (err: any) {
-   res.status(500).json({ error: err.message });
-  }
- });
-
- return router;
-}
- */

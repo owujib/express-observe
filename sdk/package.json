@@ -1,10 +1,14 @@
 {
  "name": "@owujib/express-observe",
- "version": "0.0.3",
- "description": "A database-agnostic Observability SDK for Express, with adapters for Mongo, Sequelize, TypeORM, Prisma, and REST.",
+ "version": "0.1.6",
+ "description": "A database-agnostic observability SDK for Express, NestJS, and AdonisJS: request/error/job tracing with a built-in dashboard, and adapters for Mongo, Sequelize, TypeORM, Prisma, in-memory, and a REST collector.",
  "keywords": [
   "telemetry",
-  "observabilty"
+  "observability",
+  "express",
+  "tracing",
+  "apm",
+  "dashboard"
  ],
  "homepage": "https://github.com/owujib/express-observe#readme",
  "bugs": {
@@ -16,7 +20,7 @@
  },
  "license": "ISC",
  "author": "owujib",
- "type": "module",
+ "type": "commonjs",
  "main": "dist/index.js",
  "types": "dist/index.d.ts",
  "files": [
@@ -24,28 +28,48 @@
  ],
  "scripts": {
   "test": "echo \"Error: no test specified\" && exit 1",
-  "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
   "build": "tsc -p tsconfig.json",
   "prepublishOnly": "npm run build",
   "publish:public": "npm publish --access public"
  },
- "dependencies": {
-  "@prisma/client": "^6.19.0",
-  "@types/react": "^19.2.6",
-  "@types/react-dom": "^19.2.3",
-  "express": "^5.1.0",
-  "mongoose": "^8.20.0",
-  "pg": "^8.16.3",
-  "react": "^19.2.0",
-  "react-dom": "^19.2.0",
-  "reflect-metadata": "^0.2.2",
-  "sequelize": "^6.37.7",
-  "typeorm": "^0.3.27"
+ "peerDependencies": {
+  "@adonisjs/core": ">=6",
+  "@nestjs/common": ">=9",
+  "@prisma/client": ">=5",
+  "express": ">=4",
+  "mongoose": ">=7",
+  "sequelize": ">=6",
+  "typeorm": ">=0.3"
+ },
+ "peerDependenciesMeta": {
+  "@adonisjs/core": {
+   "optional": true
+  },
+  "@nestjs/common": {
+   "optional": true
+  },
+  "@prisma/client": {
+   "optional": true
+  },
+  "mongoose": {
+   "optional": true
+  },
+  "sequelize": {
+   "optional": true
+  },
+  "typeorm": {
+   "optional": true
+  }
  },
  "devDependencies": {
+  "@nestjs/common": "^11.1.28",
+  "@prisma/client": "^6.19.0",
   "@types/express": "^5.0.5",
   "@types/node": "^24.10.1",
-  "ts-node-dev": "^2.0.0",
+  "express": "^5.1.0",
+  "mongoose": "^8.20.0",
+  "sequelize": "^6.37.7",
+  "typeorm": "^0.3.27",
   "typescript": "^5.9.3"
  }
 }

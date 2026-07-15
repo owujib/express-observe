@@ -1,52 +1,75 @@
 import { BaseAdapter } from '../base.adapter';
-import type { LogEntry, PaginatedResult, PaginationOptions } from '../types.js';
+import type { LogEntry, LogFilter, PaginatedResult, PaginationOptions } from '../types';
 import type { PrismaClient } from '@prisma/client';
 
 export class PrismaAdapter extends BaseAdapter {
- private prisma: PrismaClient;
+  private prisma: PrismaClient;
 
- constructor(prisma: PrismaClient) {
-  super();
-  this.prisma = prisma;
- }
+  constructor(prisma: PrismaClient) {
+    super();
+    this.prisma = prisma;
+  }
 
- async save(log: LogEntry): Promise<void> {
-  // prisma client must have model Log defined in schema.prisma
-  await this.prisma.log.create({ data: log as any });
- }
+  private get log() {
+    // prisma client must have model Log defined in schema.prisma
+    return (this.prisma as any).log;
+  }
 
- async getAll(options: PaginationOptions = {}): Promise<PaginatedResult<LogEntry>> {
-  const page = options.page ?? 1;
-  const pageSize = options.pageSize ?? 50;
+  async save(log: LogEntry): Promise<void> {
+    await this.log.create({ data: log });
+  }
 
-  const [data, total] = await Promise.all([
-   this.prisma.log.findMany({
-    orderBy: { timestamp: 'desc' },
-    skip: (page - 1) * pageSize,
-    take: pageSize,
-   }),
-   this.prisma.log.count(),
-  ]);
+  override async saveMany(logs: LogEntry[]): Promise<void> {
+    await this.log.createMany({ data: logs });
+  }
 
-  return { data, total, page, pageSize };
- }
+  override async getAll(options: PaginationOptions = {}): Promise<PaginatedResult<LogEntry>> {
+    return this.getFiltered(options);
+  }
 
- async getByAppName(appName: string, options: PaginationOptions = {}): Promise<PaginatedResult<LogEntry>> {
-  const page = options.page ?? 1;
-  const pageSize = options.pageSize ?? 50;
+  override async getFiltered(filter: LogFilter): Promise<PaginatedResult<LogEntry>> {
+    const page = filter.page ?? 1;
+    const pageSize = filter.pageSize ?? 20;
 
-  const [data, total] = await Promise.all([
-   this.prisma.log.findMany({
-    where: { appName },
-    orderBy: { timestamp: 'desc' },
-    skip: (page - 1) * pageSize,
-    take: pageSize,
-   }),
-   this.prisma.log.count({
-    where: { appName },
-   }),
-  ]);
+    const where: Record<string, unknown> = {};
+    if (filter.appName) where.appName = filter.appName;
+    if (filter.type) where.type = filter.type;
+    if (filter.method) where.method = filter.method.toUpperCase();
+    if (filter.statusClass) {
+      where.statusCode = { gte: filter.statusClass * 100, lt: (filter.statusClass + 1) * 100 };
+    }
+    if (filter.search) {
+      where.OR = [
+        { url: { contains: filter.search } },
+        { name: { contains: filter.search } },
+        { message: { contains: filter.search } },
+      ];
+    }
+    if (filter.from || filter.to) {
+      where.timestamp = {
+        ...(filter.from ? { gte: filter.from } : {}),
+        ...(filter.to ? { lte: filter.to } : {}),
+      };
+    }
 
-  return { data, total, page, pageSize };
- }
+    const [data, total] = await Promise.all([
+      this.log.findMany({
+        where,
+        orderBy: { timestamp: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+      this.log.count({ where }),
+    ]);
+
+    return { data, total, page, pageSize };
+  }
+
+  override async getByRequestLogId(id: string | number): Promise<LogEntry | null> {
+    return this.log.findUnique({ where: { id: typeof id === 'string' && /^\d+$/.test(id) ? Number(id) : id } });
+  }
+
+  override async deleteOlderThan(cutoff: Date): Promise<void> {
+    await this.log.deleteMany({ where: { timestamp: { lt: cutoff } } });
+  }
 }
