@@ -145,105 +145,20 @@ export function dashboardHtml(
   #overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 10; display: none; }
   #overlay.open { display: block; }
 
-  #login {
-    min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px;
-    background: radial-gradient(640px circle at 50% 0%, var(--series-ok-soft), transparent 60%), var(--page);
+  #error-banner {
+    display: none; background: var(--status-critical-soft); color: var(--status-critical);
+    font-size: 13px; font-weight: 500; border-radius: 8px; padding: 10px 14px; margin-bottom: 16px;
   }
-  #login[hidden], #dashboard[hidden] { display: none; }
-  #login .box {
-    width: 100%; max-width: 368px; background: var(--surface-1); border: 1px solid var(--border);
-    border-radius: 16px; padding: 32px 28px;
-    box-shadow: 0 24px 60px -12px rgba(0,0,0,0.35), 0 1px 0 rgba(255,255,255,0.03) inset;
-  }
-  #login .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
-  #login .brand .mark {
-    width: 32px; height: 32px; border-radius: 10px; flex-shrink: 0;
-    background: var(--series-ok); box-shadow: 0 6px 16px -4px var(--series-ok-soft);
-    display: flex; align-items: center; justify-content: center;
-  }
-  #login .brand .mark svg { width: 16px; height: 16px; }
-  #login h1 { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; margin: 0; }
-  #login p.hint { color: var(--text-muted); font-size: 13px; line-height: 1.5; margin: 0 0 22px; }
-
-  #login .tabs {
-    display: flex; gap: 2px; margin-bottom: 20px; background: var(--page);
-    border: 1px solid var(--border); border-radius: 10px; padding: 3px;
-  }
-  #login .tabs button {
-    flex: 1; background: transparent; color: var(--text-muted); border: none; border-radius: 8px;
-    padding: 7px 0; font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer;
-    transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
-  }
-  #login .tabs button.active { background: var(--surface-1); color: var(--text-primary); box-shadow: 0 1px 4px rgba(0,0,0,0.25); }
-  #login .tabs button:not(.active):hover { color: var(--text-secondary); }
-
-  #login label { display: block; font-size: 12px; font-weight: 500; color: var(--text-secondary); margin: 14px 0 6px; }
-  #login label:first-of-type { margin-top: 0; }
-  #login input {
-    width: 100%; background: var(--page); color: var(--text-primary);
-    border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px;
-    font: inherit; font-size: 13.5px; transition: border-color 0.15s ease, box-shadow 0.15s ease;
-  }
-  #login input::placeholder { color: var(--text-muted); }
-  #login input:focus { outline: none; border-color: var(--series-ok); box-shadow: 0 0 0 3px var(--series-ok-soft); }
-
-  #login button[type="submit"] {
-    width: 100%; margin-top: 22px; background: var(--series-ok); color: #fff; border: none;
-    border-radius: 9px; padding: 11px 0; font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer;
-    transition: filter 0.15s ease, transform 0.05s ease;
-  }
-  #login button[type="submit"]:hover { filter: brightness(1.08); }
-  #login button[type="submit"]:active { transform: translateY(1px); }
-
-  #login .error {
-    color: var(--status-critical); background: var(--status-critical-soft);
-    font-size: 12px; font-weight: 500; border-radius: 8px; margin-top: 0; max-height: 0;
-    overflow: hidden; transition: max-height 0.15s ease, margin-top 0.15s ease;
-  }
-  #login .error:not(:empty) { max-height: 40px; margin-top: 14px; padding: 8px 10px; }
-
-  #logout { background: none; border: 1px solid var(--border); border-radius: 6px; color: var(--text-muted); font-size: 11px; padding: 3px 8px; cursor: pointer; margin-left: 6px; }
+  #error-banner.show { display: block; }
 </style>
 </head>
 <body>
-<div id="login" hidden>
-  <div class="box">
-    <div class="brand">
-      <span class="mark">
-        <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-          <path d="M6 10V8a6 6 0 1 1 12 0v2M5 10h14a1 1 0 0 1 1 1v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-9a1 1 0 0 1 1-1Z" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      </span>
-      <h1>${title}</h1>
-    </div>
-    <p class="hint">Sign in to view captured requests, errors and queries.</p>
-    <div class="tabs">
-      <button type="button" id="tab-pw" class="active">Username &amp; password</button>
-      <button type="button" id="tab-key">Access key</button>
-    </div>
-    <form id="login-form">
-      <div id="fields-pw">
-        <label for="f-username">Username</label>
-        <input id="f-username" name="username" autocomplete="username" placeholder="Username" />
-        <label for="f-password">Password</label>
-        <input id="f-password" name="password" type="password" autocomplete="current-password" placeholder="Password" />
-      </div>
-      <div id="fields-key" hidden>
-        <label for="f-key">Access key</label>
-        <input id="f-key" name="key" type="password" autocomplete="off" placeholder="Enter your access key" />
-      </div>
-      <button type="submit">Sign in</button>
-      <div class="error" id="login-error"></div>
-    </form>
-  </div>
-</div>
-
-<div class="wrap" id="dashboard" hidden>
+<div class="wrap" id="dashboard">
+  <div id="error-banner"></div>
   <header>
     <h1>Observability</h1>
     <span class="sub" id="scope"></span>
     <span class="spacer"></span>
-    <span class="sub" id="who"></span>
     <span class="sub" id="updated"></span>
   </header>
 
@@ -325,11 +240,6 @@ window.__OBS_CONFIG__ = ${config};
   var liveTimer = null;
   var $ = function (id) { return document.getElementById(id); };
 
-  /* ---------- auth (stateless — token lives in localStorage, never a cookie) ---------- */
-  var TOKEN_KEY = 'obs_token_' + base;
-  function getToken() { try { return localStorage.getItem(TOKEN_KEY); } catch (e) { return null; } }
-  function setToken(t) { try { if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY); } catch (e) {} }
-
   function filterValues() {
     var minutes = $('range').value;
     return {
@@ -349,11 +259,10 @@ window.__OBS_CONFIG__ = ${config};
   }
 
   function getJSON(path) {
-    var headers = { Accept: 'application/json' };
-    var token = getToken();
-    if (token) headers.Authorization = 'Bearer ' + token;
-    return fetch(base + path, { headers: headers }).then(function (r) {
-      if (r.status === 401) { showLogin(); throw new Error('unauthorized'); }
+    // credentials (Basic Auth cache, session cookie, etc.) are handled entirely by
+    // the browser for same-origin requests — nothing to attach here.
+    return fetch(base + path, { headers: { Accept: 'application/json' } }).then(function (r) {
+      if (r.status === 401) { showError('unauthorized'); throw new Error('unauthorized'); }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     });
@@ -628,81 +537,19 @@ window.__OBS_CONFIG__ = ${config};
     resizeTimer = setTimeout(refresh, 250);
   });
 
-  /* ---------- login screen ---------- */
-  function showLogin(message) {
-    if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
-    $('dashboard').hidden = true;
-    $('login').hidden = false;
-    $('login-error').textContent = message || '';
-    $('f-username').focus();
+  /* ---------- errors ---------- */
+  // Authentication itself isn't the dashboard's job — if a request comes back
+  // unauthorized, the browser already handled (or declined) the native Basic
+  // Auth prompt, or the host app's own auth rejected it. Nothing left to do
+  // here but surface it.
+  function showError(message) {
+    var banner = $('error-banner');
+    banner.textContent = message;
+    banner.classList.add('show');
   }
-
-  function renderWho(me) {
-    var who = $('who');
-    while (who.firstChild) who.removeChild(who.firstChild);
-    who.appendChild(document.createTextNode(me.username ? me.username + ' · ' + me.role : me.role));
-    if (me.authConfigured !== false) {
-      var out = el('button', null, 'Sign out');
-      out.id = 'logout';
-      out.type = 'button';
-      out.addEventListener('click', function () { setToken(null); showLogin(); });
-      who.appendChild(out);
-    }
-  }
-
-  function showApp(me) {
-    $('login').hidden = true;
-    $('dashboard').hidden = false;
-    renderWho(me);
-    refresh();
-  }
-
-  var tabPw = $('tab-pw'), tabKey = $('tab-key'), fieldsPw = $('fields-pw'), fieldsKey = $('fields-key');
-  tabPw.addEventListener('click', function () {
-    tabPw.classList.add('active'); tabKey.classList.remove('active');
-    fieldsPw.hidden = false; fieldsKey.hidden = true;
-  });
-  tabKey.addEventListener('click', function () {
-    tabKey.classList.add('active'); tabPw.classList.remove('active');
-    fieldsKey.hidden = false; fieldsPw.hidden = true;
-  });
-
-  $('login-form').addEventListener('submit', function (e) {
-    e.preventDefault();
-    $('login-error').textContent = '';
-    var body = fieldsKey.hidden
-      ? { username: $('f-username').value, password: $('f-password').value }
-      : { key: $('f-key').value };
-    fetch(base + '/api/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    }).then(function (r) {
-      return r.json().then(function (data) { return { ok: r.ok, data: data }; });
-    }).then(function (res) {
-      if (!res.ok) { $('login-error').textContent = res.data.error || 'sign in failed'; return; }
-      setToken(res.data.token);
-      showApp(res.data);
-    }).catch(function () {
-      $('login-error').textContent = 'sign in failed';
-    });
-  });
 
   /* ---------- bootstrap ---------- */
-  (function checkAuth() {
-    var headers = { Accept: 'application/json' };
-    var token = getToken();
-    if (token) headers.Authorization = 'Bearer ' + token;
-    fetch(base + '/api/me', { headers: headers }).then(function (r) {
-      if (r.status === 401) { setToken(null); showLogin(); return null; }
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.json();
-    }).then(function (me) {
-      if (me) showApp(me);
-    }).catch(function () {
-      showLogin('could not reach the dashboard API');
-    });
-  })();
+  refresh();
 })();
 </script>
 </body>

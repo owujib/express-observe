@@ -2,7 +2,7 @@
 
 A database-agnostic observability SDK for Node.js HTTP frameworks (Express, NestJS, AdonisJS). It captures requests, errors, background jobs, and cron runs; stores them through a storage adapter you choose; and ships a self-hosted dashboard to browse them — no external APM service required.
 
-- **Framework support**: Express (native), NestJS (middleware + exception filter), AdonisJS (native middleware).
+- **Framework support**: Express (native), NestJS (middleware + exception filter + dashboard on the Express adapter), AdonisJS (native middleware).
 - **Storage-agnostic**: bring your own database via a small adapter interface. Built-in adapters for MongoDB (Mongoose), Sequelize, TypeORM, Prisma, in-memory (dev/demo), and a REST collector for multi-service setups.
 - **Zero required infra**: the `memory` adapter needs nothing; every other adapter reuses a DB connection/model your app already owns — the SDK never opens its own connection.
 - **Built-in dashboard**: a single-file HTML dashboard mounted directly on your app, with HTTP Basic Auth, role-based payload visibility, and a JSON API.
@@ -35,6 +35,7 @@ A database-agnostic observability SDK for Node.js HTTP frameworks (Express, Nest
 - [Distributed tracing across services](#distributed-tracing-across-services)
 - [Dashboard](#dashboard)
   - [Authentication](#authentication)
+  - [Bring your own login page](#bring-your-own-login-page)
   - [Guard](#guard)
   - [Roles](#roles)
   - [Ingest endpoints (collector mode)](#ingest-endpoints-collector-mode)
@@ -384,6 +385,19 @@ export class AppModule implements NestModule {
 
 > If you run Nest on the **Fastify** adapter instead of Express, `sdk.middleware()` won't work directly (different req/res shape) — use `sdk.recordHttpEvent()` in a Fastify hook instead, following the same pattern as the AdonisJS integration below.
 
+To serve the dashboard, use `mountObservabilityDashboard` from the same module instead of the one in `dashboard` — it reaches into Nest for the underlying Express instance (only works on the Express adapter) and otherwise takes the same `adapter`/`DashboardOptions` as the plain Express setup:
+
+```typescript
+import { NestFactory } from '@nestjs/core';
+import { mountObservabilityDashboard } from '@owujib/express-observe/dist/frameworks/nestjs';
+import { sdk, adapter } from './observability';
+import { AppModule } from './app.module';
+
+const app = await NestFactory.create(AppModule);
+mountObservabilityDashboard(app, adapter, { basicAuth: { username: 'admin', password: process.env.DASH_PASSWORD! } });
+await app.listen(3000);
+```
+
 ### AdonisJS
 
 Import from `@owujib/express-observe/dist/frameworks/adonisjs`. AdonisJS doesn't expose Express-shaped req/res, so this is a purpose-built middleware rather than a wrapper.
@@ -502,15 +516,50 @@ This mounts an Express router at `path` (default `/observability`) serving a sin
 
 ### Authentication
 
-- **`users`** — accounts checked against a login page served on the dashboard itself (not a browser-native Basic Auth popup). Passwords are compared with a constant-time check.
+There is no dashboard-owned login endpoint and no dashboard-issued token. Every request is authenticated fresh, on its own — the dashboard's job stops at "is this request allowed in," never "how did it get here."
+
+- **`users`** — accounts checked directly against `Authorization: Basic <base64(user:pass)>` on every request. Visiting the dashboard in a browser triggers its native Basic Auth popup automatically; curl/API clients use `-u user:pass`. Passwords are compared with a constant-time check.
 - **`basicAuth`** — shorthand for a single admin user, merged into `users`.
-- **`adminKey`** — a single shared secret. Anyone with the key signs in as `admin` from the login page's "Access key" tab, without needing a per-person account — handy for one-off/shared access or apps that already carry their own login (e.g. an internal admin key) rather than provisioning new username/password pairs.
-- **`auth`** — a custom gate function for wiring up your host app's own session/JWT auth instead: return `false` to reject (401), `true` to allow as `admin`, or a role string (`'admin' | 'viewer'`) to allow with that role. Checked when no configured `users` entry or `adminKey` matches the request. Since this bypasses the login page entirely (your host app owns the session), it's the right fit when you don't want the dashboard issuing its own credentials at all.
+- **`adminKey`** — a single shared secret, checked via `Authorization: Basic <base64(:key)>` (empty username) — an "access key" alternative to a per-person account, handy for one-off/shared access.
+- **`auth`** — reuse your host app's own DB/session/JWT logic instead of `users`/`adminKey`. Either a plain function `(req) => boolean | role`, or a full `DashboardAuthProvider` object (`{ verify(req) }`) — same shape, just spelled out. Return `false` to reject (401), `true` to allow as `admin`, or a role string (`'admin' | 'viewer'`) to allow with that role. Checked when no configured `users` entry or `adminKey` matches the request. Your code identifies the caller however it wants — the dashboard never inspects, generates, or verifies a token itself.
 - If none of `users`, `basicAuth`, `adminKey`, nor `auth` is set, **the dashboard is unauthenticated** — anyone who can reach it can read captured request/response bodies. Always configure one of these in production.
 
-Sign-in is stateless: the login page exchanges credentials for an opaque token via `POST /api/login`, which the browser keeps in `localStorage` (not a cookie) and resends as `Authorization: Bearer <token>` on every API call. This matters if the host app can't or doesn't want cookie-based sessions (cross-origin dashboards, apps that disable cookies, multiple dashboards on one browser, etc.) — each dashboard's token is scoped to its own `path` and never touches the host app's own auth/cookie state.
+```typescript
+mountObservabilityDashboard(app, adapter, {
+  users: [{ username: 'admin', password: 'change-me', role: 'admin' }],
+  // or plug into your own session/JWT instead:
+  // auth: (req) => (req.session?.user?.isAdmin ? 'admin' : 'viewer'),
+});
+```
 
-`users`/`basicAuth`/`adminKey` accept the same token via **either** scheme — `Authorization: Bearer <token>` or `Authorization: Basic <token>` — so scripts, curl, and API clients that expect standard Basic Auth keep working exactly as before; the dashboard's own frontend just happens to use Bearer.
+### Bring your own login page
+
+The dashboard doesn't render a login form and never will — that keeps it out of the business of storing or verifying credentials. If you want a browser-friendly sign-in flow anyway (rather than the native Basic Auth popup), two small helpers wire your own login route up to the dashboard's `auth` option without the dashboard owning any of the credential logic:
+
+```typescript
+import { createDashboardLogin, readDashboardCredential } from '@owujib/express-observe/dist/dashboard';
+
+// call this from your own route once your own check has already passed
+const issueDashboardSession = createDashboardLogin({ redirectTo: '/observability' });
+
+app.post('/dashboard-login', express.json(), async (req, res) => {
+  const user = await db.users.findByCredentials(req.body.username, req.body.password);
+  if (!user) return res.status(401).json({ error: 'invalid credentials' });
+  issueDashboardSession(req, res, signMyOwnSessionToken(user)); // your signing, your call
+});
+
+mountObservabilityDashboard(app, adapter, {
+  auth: (req) => {
+    const credential = readDashboardCredential(req);
+    const session = credential && verifyMySessionToken(credential); // your verification, your call
+    return session ? session.role : false;
+  },
+});
+```
+
+- **`createDashboardLogin(options)`** sets a cookie (default) or a header carrying whatever string you pass it, then optionally redirects (`redirectTo`) straight to the dashboard. It does zero signing — pass it something you can verify later (a signed JWT, an opaque id you look up server-side, etc.).
+- **`readDashboardCredential(req, options)`** is the read side — pulls the raw value back out of the cookie/header, unverified. Checking it (signature, expiry, DB lookup) is still entirely your job.
+- `transport: 'header'` instead of the default `'cookie'` if your frontend attaches it manually (e.g. an SPA storing it and setting `Authorization` on `fetch` calls) rather than navigating — a header can't survive a browser redirect the way a cookie does, so pair `redirectTo` only with the cookie transport.
 
 ### Guard
 
@@ -535,6 +584,18 @@ mountObservabilityDashboard(app, adapter, {
 
 Each middleware must call `next()` to continue the chain, or send a response itself to block the request (same contract as any Express middleware).
 
+`postAuthGuard` is the counterpart that runs *after* auth resolves an identity (`res.locals.observeUser` is set), so it can act on the resolved role/username — extra restrictions per role, access logging, etc. Skipped for the ingest endpoints and when no auth is configured.
+
+```typescript
+mountObservabilityDashboard(app, adapter, {
+  users: [{ username: 'admin', password: 'change-me', role: 'admin' }],
+  postAuthGuard: (req, res, next) => {
+    console.log(`[dashboard] ${req.method} ${req.path} by`, res.locals.observeUser);
+    next();
+  },
+});
+```
+
 ### Roles
 
 - **`admin`** — full access, including captured request/response payloads and headers.
@@ -550,13 +611,14 @@ All under the dashboard's mount `path` (default `/observability`):
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/me` | Current authenticated user's `{ username, role }`. |
-| `GET` | `/api/logs` | Paginated, filtered event list. Query params: `page`, `pageSize` (max 200), `appName`, `type`, `method`, `statusClass` (2–5), `search`, `from`, `to` (ISO dates). |
-| `GET` | `/api/logs/:id` | Single event by id (404/`null` if not found; 501 if the adapter doesn't implement `getByRequestLogId`). |
-| `GET` | `/api/stats` | Aggregate stats for a window (default last 24h): request count, error count/rate, requests/min, p95 duration, avg duration, and a 30-bucket ok/error time series. Accepts the same filter query params as `/api/logs`. |
-| `POST` | `/api/logs` | Ingest a single event (collector mode; `x-api-key` required if `ingestKey` set). |
-| `POST` | `/api/logs/batch` | Ingest an array of events (collector mode). |
-| `GET` | `/` | The HTML dashboard itself. |
+| `GET` | `/api/logs` | Paginated, filtered event list. Query params: `page`, `pageSize` (max 200), `appName`, `type`, `method`, `statusClass` (2–5), `search`, `from`, `to` (ISO dates). Requires auth. |
+| `GET` | `/api/logs/:id` | Single event by id (404/`null` if not found; 501 if the adapter doesn't implement `getByRequestLogId`). Requires auth. |
+| `GET` | `/api/stats` | Aggregate stats for a window (default last 24h): request count, error count/rate, requests/min, p95 duration, avg duration, and a 30-bucket ok/error time series. Accepts the same filter query params as `/api/logs`. Requires auth. |
+| `POST` | `/api/logs` | Ingest a single event (collector mode; `x-api-key` required if `ingestKey` set). Exempt from `users`/`adminKey`/`auth`. |
+| `POST` | `/api/logs/batch` | Ingest an array of events (collector mode). Exempt from `users`/`adminKey`/`auth`. |
+| `GET` | `/` | The HTML dashboard shell itself. Requires auth like any other route — there's no unauthenticated login page to reach first. |
+
+There is no `/api/login` or `/api/me` — see [Authentication](#authentication) and [Bring your own login page](#bring-your-own-login-page).
 
 ---
 
@@ -655,7 +717,19 @@ import { SequelizeAdapter } from '@owujib/express-observe/dist/adapters/sequeliz
 import { TypeORMAdapter } from '@owujib/express-observe/dist/adapters/typeorm.adapter';
 import { PrismaAdapter } from '@owujib/express-observe/dist/adapters/prisma.adapter';
 import { RestAdapter } from '@owujib/express-observe/dist/adapters/rest.adapter';
-import { mountObservabilityDashboard } from '@owujib/express-observe/dist/dashboard';
-import { ObservabilityMiddleware, ObservabilityExceptionFilter } from '@owujib/express-observe/dist/frameworks/nestjs';
+import {
+  mountObservabilityDashboard,
+  createDashboardLogin,
+  readDashboardCredential,
+} from '@owujib/express-observe/dist/dashboard';
+import type {
+  DashboardOptions,
+  DashboardUser,
+  DashboardRole,
+  DashboardIdentity,
+  DashboardAuthProvider,
+  DashboardCredentialTransport,
+} from '@owujib/express-observe/dist/dashboard';
+import { ObservabilityMiddleware, ObservabilityExceptionFilter, mountObservabilityDashboard as mountNestObservabilityDashboard } from '@owujib/express-observe/dist/frameworks/nestjs';
 import { createObservabilityMiddleware } from '@owujib/express-observe/dist/frameworks/adonisjs';
 ```

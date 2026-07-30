@@ -1,6 +1,6 @@
 import express from 'express';
 import { timingSafeEqual, createHash } from 'node:crypto';
-import type { Application, Request, RequestHandler, Response, NextFunction, Router } from 'express';
+import type { Application, CookieOptions, Request, RequestHandler, Response, NextFunction, Router } from 'express';
 import type { LogEntry, LogFilter, LogType, StorageAdapter } from '../types';
 import { dashboardHtml } from './template';
 
@@ -18,29 +18,132 @@ export interface DashboardUser {
   role?: DashboardRole;
 }
 
+export interface DashboardIdentity {
+  role: DashboardRole;
+  username?: string | null;
+}
+
+/**
+ * The entire auth integration surface: one callback, called on every
+ * dashboard/API request, deciding whether it's authenticated. There is no
+ * login endpoint and no dashboard-issued token — identifying the caller
+ * (DB lookup, JWT verification, session cookie, whatever) is entirely your
+ * code's job. Return false to reject (401), true to allow as admin, a role
+ * string to allow with that role, or an identity object to also carry a
+ * username through to `res.locals.observeUser`.
+ */
+export interface DashboardAuthProvider {
+  verify(req: Request): boolean | DashboardRole | DashboardIdentity | Promise<boolean | DashboardRole | DashboardIdentity>;
+}
+
+export interface DashboardCredentialTransport {
+  /**
+   * "cookie" (default) — the credential rides along automatically on the
+   * browser's next request, including a full-page redirect straight to the
+   * dashboard. "header" — the credential is only set on this response;
+   * there's no browser mechanism to replay a custom header across a
+   * redirect, so use this when your own frontend/API client reads the value
+   * and attaches it manually on later requests instead of navigating.
+   */
+  transport?: 'cookie' | 'header';
+  /**
+   * Cookie or header name carrying whatever credential your own login route
+   * issues — a JWT, a signed session id, an opaque id you look up
+   * server-side, anything. The dashboard never inspects, signs, or verifies
+   * it; that's entirely your `auth.verify`'s job. Default "x-observer-auth".
+   */
+  name?: string;
+  /** Passed straight to `res.cookie()`. Only used when transport is "cookie". */
+  cookieOptions?: CookieOptions;
+}
+
+/**
+ * Wires your own login route up to the dashboard without the dashboard
+ * owning any auth logic. Call the returned function once your own check has
+ * already passed (password match, API key lookup, whatever) — it just
+ * carries the credential *you* produced to later requests (cookie or
+ * header) and optionally redirects to the dashboard. Read it back with
+ * `readDashboardCredential` inside your own `auth.verify`.
+ *
+ *   const issueSession = createDashboardLogin({ redirectTo: '/observability' });
+ *   app.post('/login', async (req, res) => {
+ *     const user = await db.users.findByCredentials(req.body);
+ *     if (!user) return res.status(401).end();
+ *     issueSession(req, res, signMyOwnJwt(user)); // your signing, your call
+ *   });
+ */
+export function createDashboardLogin(options: DashboardCredentialTransport & { redirectTo?: string } = {}) {
+  const transport = options.transport ?? 'cookie';
+  const name = options.name ?? 'x-observer-auth';
+
+  return function issueDashboardSession(_req: Request, res: Response, credential: string): void {
+    if (transport === 'cookie') {
+      res.cookie(name, credential, { httpOnly: true, sameSite: 'lax', ...options.cookieOptions });
+    } else {
+      res.set(name, credential);
+    }
+    if (options.redirectTo) return void res.redirect(options.redirectTo);
+    res.status(200).json({ ok: true });
+  };
+}
+
+/** The read-side counterpart to `createDashboardLogin` — pulls the raw credential
+ * back out of the cookie/header your login route set, for use inside `auth.verify`.
+ * Returns it unverified; checking its signature/validity is still your job.
+ */
+export function readDashboardCredential(req: Request, options: DashboardCredentialTransport = {}): string | undefined {
+  const transport = options.transport ?? 'cookie';
+  const name = options.name ?? 'x-observer-auth';
+
+  if (transport === 'header') {
+    const value = req.headers[name.toLowerCase()];
+    return Array.isArray(value) ? value[0] : value;
+  }
+
+  const existing = (req as { cookies?: Record<string, string> }).cookies?.[name];
+  if (existing !== undefined) return existing;
+  return parseCookie(req.headers.cookie, name);
+}
+
+function parseCookie(header: string | undefined, name: string): string | undefined {
+  if (!header) return undefined;
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq < 0) continue;
+    if (part.slice(0, eq).trim() !== name) continue;
+    try {
+      return decodeURIComponent(part.slice(eq + 1).trim());
+    } catch {
+      return part.slice(eq + 1).trim();
+    }
+  }
+  return undefined;
+}
+
 export interface DashboardOptions {
   /** Mount path. Default "/observability". */
   path?: string;
   /**
-   * Dashboard user accounts, checked via the login page (`POST /api/login`)
-   * or directly against the request's `Authorization` header — either
-   * `Basic <base64(user:pass)>` or `Bearer <base64(user:pass)>` (the login
-   * page's frontend uses Bearer; both are accepted for API clients/curl).
-   * Each user carries a role that scopes what the API returns. Ingest
-   * endpoints are exempt (they use ingestKey instead).
+   * Dashboard user accounts, checked directly against the request's
+   * `Authorization: Basic <base64(user:pass)>` header on every request —
+   * there is no login endpoint or token, so a browser hits this via its
+   * native Basic Auth popup. Each user carries a role that scopes what the
+   * API returns. Ingest endpoints are exempt (they use ingestKey instead).
    */
   users?: DashboardUser[];
   /** Shorthand for a single admin user. Merged into `users`. */
   basicAuth?: { username: string; password: string };
   /**
-   * Custom gate for dashboard/API requests — use this to reuse the host
-   * app's own auth (session, JWT). Return false to reject with 401,
-   * true to allow as admin, or a role string to allow with that role.
-   * Checked when no configured user matches the request.
+   * Custom auth — reuse the host app's own DB/session/JWT logic instead of
+   * the built-in `users`/`adminKey` accounts: a function `(req) => boolean |
+   * role` (or a `DashboardAuthProvider` object, same shape) called on every
+   * request. Your code owns identifying the caller entirely — the dashboard
+   * never issues or inspects a token. Checked when no configured
+   * `users`/`adminKey` matches the request.
    * Anyone who can reach the dashboard can read captured request bodies —
-   * always set users/basicAuth or auth in production.
+   * always set users/basicAuth, adminKey, or auth in production.
    */
-  auth?: (req: Request) => boolean | DashboardRole | Promise<boolean | DashboardRole>;
+  auth?: ((req: Request) => boolean | DashboardRole | Promise<boolean | DashboardRole>) | DashboardAuthProvider;
   /**
    * Arbitrary Express middleware (or an array of them) run before anything
    * else on the dashboard router — including `auth` and the ingest
@@ -51,10 +154,22 @@ export interface DashboardOptions {
    */
   guard?: RequestHandler | RequestHandler[];
   /**
-   * A single shared secret that logs a human in as admin from the dashboard's
-   * login page — an "access key" alternative to creating a username/password
-   * account. Compared with a constant-time check. Distinct from `ingestKey`,
-   * which authenticates machine-to-machine log ingestion, not people.
+   * Arbitrary Express middleware (or an array of them) run after auth has
+   * resolved an identity — i.e. after `res.locals.observeUser` is set — so
+   * it can make further decisions based on the resolved role/username
+   * (e.g. restrict a viewer further, log who accessed what). Unlike `guard`,
+   * which runs before auth and can't see who the caller is, this only runs
+   * for requests that already passed `users`/`adminKey`/`auth`. Skipped for
+   * the ingest endpoints (POST /api/logs, /api/logs/batch) and when no auth
+   * is configured at all.
+   */
+  postAuthGuard?: RequestHandler | RequestHandler[];
+  /**
+   * A single shared secret that authenticates as admin, checked via
+   * `Authorization: Basic <base64(:key)>` (empty username) — an "access key"
+   * alternative to creating a username/password account. Compared with a
+   * constant-time check. Distinct from `ingestKey`, which authenticates
+   * machine-to-machine log ingestion, not people.
    */
   adminKey?: string;
   /**
@@ -92,68 +207,49 @@ export function mountObservabilityDashboard(
   ];
   const authConfigured = users.length > 0 || !!options.auth || !!options.adminKey;
 
+  const usesBuiltIn = users.length > 0 || !!options.adminKey;
+  const providers: DashboardAuthProvider[] = [];
+  if (usesBuiltIn) providers.push(createBuiltInProvider(users, options.adminKey));
+  if (options.auth) providers.push(typeof options.auth === 'function' ? { verify: options.auth } : options.auth);
+
   if (authConfigured) {
-    const { auth } = options;
     router.use((req: Request, res: Response, next: NextFunction) => {
       // machine-to-machine ingest authenticates with ingestKey, not user auth
       if (req.method === 'POST' && req.path.startsWith('/api/logs')) return next();
-      // the shell page and the login endpoint are reachable while logged out —
-      // the frontend renders a login form itself instead of a browser popup
-      if (req.method === 'GET' && req.path === '/') return next();
-      if (req.method === 'POST' && req.path === '/api/login') return next();
 
-      const matched = matchBasicUser(req, users);
-      if (matched) {
-        res.locals.observeUser = { username: matched.username, role: matched.role ?? 'admin' };
-        return next();
-      }
-      if (matchAdminKey(req, options.adminKey)) {
-        res.locals.observeUser = { username: null, role: 'admin' };
-        return next();
-      }
-      const reject = () => res.status(401).json({ error: 'unauthorized' });
-      if (!auth) return reject();
-      Promise.resolve(auth(req))
-        .then((ok) => {
-          if (!ok) return reject();
-          res.locals.observeUser = { role: ok === true ? 'admin' : ok };
+      const reject = () => {
+        // prompts the browser's native Basic Auth popup when users/adminKey are in play
+        if (usesBuiltIn) res.set('WWW-Authenticate', 'Basic realm="dashboard"');
+        res.status(401).json({ error: 'unauthorized' });
+      };
+
+      (async () => {
+        for (const provider of providers) {
+          const identity = normalizeIdentity(await provider.verify(req));
+          if (identity) return identity;
+        }
+        return null;
+      })()
+        .then((identity) => {
+          if (!identity) return reject();
+          res.locals.observeUser = identity;
           next();
         })
         .catch(reject);
     });
+
+    if (options.postAuthGuard) {
+      for (const mw of Array.isArray(options.postAuthGuard) ? options.postAuthGuard : [options.postAuthGuard]) {
+        router.use((req: Request, res: Response, next: NextFunction) => {
+          if (req.method === 'POST' && req.path.startsWith('/api/logs')) return next();
+          mw(req, res, next);
+        });
+      }
+    }
   }
 
   const roleOf = (res: Response): DashboardRole =>
     authConfigured ? (res.locals.observeUser?.role ?? 'viewer') : 'admin';
-
-  router.get('/api/me', (_req: Request, res: Response) => {
-    res.json({
-      authConfigured,
-      username: res.locals.observeUser?.username ?? null,
-      role: roleOf(res),
-    });
-  });
-
-  const loginBody = express.json({ limit: '1kb' });
-  router.post('/api/login', loginBody, (req: Request, res: Response) => {
-    if (!authConfigured) return res.status(400).json({ error: 'authentication is not configured' });
-    const { username, password, key } = req.body ?? {};
-
-    if (typeof key === 'string' && key) {
-      if (!safeEqualOrFalse(key, options.adminKey)) return res.status(401).json({ error: 'invalid key' });
-      const token = Buffer.from(`:${key}`).toString('base64');
-      return res.json({ token, role: 'admin', username: null });
-    }
-
-    if (typeof username === 'string' && typeof password === 'string') {
-      const matched = matchCredentials(username, password, users);
-      if (!matched) return res.status(401).json({ error: 'invalid username or password' });
-      const token = Buffer.from(`${username}:${password}`).toString('base64');
-      return res.json({ token, role: matched.role ?? 'admin', username: matched.username });
-    }
-
-    res.status(400).json({ error: 'username/password or key required' });
-  });
 
   router.get('/api/logs', async (req: Request, res: Response) => {
     try {
@@ -227,27 +323,40 @@ function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 }
 
-/**
- * The login token is `base64(username:password)` regardless of scheme — accept it as
- * either `Authorization: Basic <token>` (browsers, curl, API clients) or
- * `Authorization: Bearer <token>` (the dashboard's own frontend, and any client that
- * treats the opaque login token as a bearer credential rather than a raw password).
- */
-function decodeAuthHeader(req: Request): { username: string; password: string } | null {
-  const header = req.headers.authorization;
-  if (!header) return null;
-  const scheme = header.startsWith('Basic ') ? 'Basic ' : header.startsWith('Bearer ') ? 'Bearer ' : null;
-  if (!scheme) return null;
-  const decoded = Buffer.from(header.slice(scheme.length), 'base64').toString('utf8');
-  const sep = decoded.indexOf(':');
-  return sep < 0 ? { username: '', password: decoded } : { username: decoded.slice(0, sep), password: decoded.slice(sep + 1) };
+function normalizeIdentity(
+  result: boolean | DashboardRole | DashboardIdentity,
+): DashboardIdentity | null {
+  if (!result) return null;
+  if (result === true) return { role: 'admin', username: null };
+  if (typeof result === 'string') return { role: result, username: null };
+  return { username: null, ...result };
 }
 
-function matchBasicUser(req: Request, users: DashboardUser[]): DashboardUser | null {
-  if (users.length === 0) return null;
-  const creds = decodeAuthHeader(req);
-  if (!creds) return null;
-  return matchCredentials(creds.username, creds.password, users);
+/**
+ * The `users`/`adminKey` options, expressed as a `DashboardAuthProvider` like
+ * any other — no special-cased internal logic, no login endpoint, no issued
+ * token. Every request carries its own `Authorization: Basic
+ * <base64(user:pass)>` (or `<base64(:key)>` for the admin key), checked fresh
+ * each time — same as any curl/API client, and the same contract a custom
+ * `auth` provider gets.
+ */
+function createBuiltInProvider(users: DashboardUser[], adminKey: string | undefined): DashboardAuthProvider {
+  return {
+    verify(req) {
+      const header = req.headers.authorization;
+      if (!header?.startsWith('Basic ')) return false;
+
+      const decoded = Buffer.from(header.slice('Basic '.length), 'base64').toString('utf8');
+      const sep = decoded.indexOf(':');
+      const username = sep < 0 ? '' : decoded.slice(0, sep);
+      const password = sep < 0 ? decoded : decoded.slice(sep + 1);
+
+      const matched = matchCredentials(username, password, users);
+      if (matched) return { role: matched.role ?? 'admin', username: matched.username };
+      if (safeEqualOrFalse(password, adminKey)) return { role: 'admin', username: null };
+      return false;
+    },
+  };
 }
 
 function matchCredentials(username: string, password: string, users: DashboardUser[]): DashboardUser | null {
@@ -259,14 +368,6 @@ function matchCredentials(username: string, password: string, users: DashboardUs
     if (userOk && passOk && !matched) matched = user;
   }
   return matched;
-}
-
-/** An empty username carries the shared admin key as the password. */
-function matchAdminKey(req: Request, adminKey: string | undefined): boolean {
-  if (!adminKey) return false;
-  const creds = decodeAuthHeader(req);
-  if (!creds) return false;
-  return safeEqual(creds.password, adminKey);
 }
 
 function safeEqualOrFalse(a: string, b: string | undefined): boolean {

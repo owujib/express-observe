@@ -6,7 +6,11 @@ import { TypeORMAdapter } from "../../sdk/dist/adapters/typeorm.adapter";
 import { PrismaAdapter } from "../../sdk/dist/adapters/prisma.adapter";
 import { RestAdapter } from "../../sdk/dist/adapters/rest.adapter";
 import { MemoryAdapter } from "../../sdk/dist/adapters/memory.adapter";
-import { mountObservabilityDashboard } from "../../sdk/dist/dashboard";
+import {
+  mountObservabilityDashboard,
+  createDashboardLogin,
+  readDashboardCredential,
+} from "../../sdk/dist/dashboard";
 
 /* DB imports - host app owns connections & models */
 import { connectMongoose } from "./db/mongoose";
@@ -68,6 +72,24 @@ async function main() {
 
   app.use(sdk.middleware());
 
+  // Demonstrates the "bring your own login" path: your own route validates
+  // credentials however you want, then hands off to createDashboardLogin to
+  // carry a cookie to later requests (and redirect straight to the dashboard).
+  // No signing/verification happens in the SDK — that's entirely on you.
+  // This demo stores "role:username" directly in the cookie for illustration;
+  // a real app should sign it (JWT, etc.) so it can't be forged by editing
+  // the cookie by hand.
+  const issueDashboardSession = createDashboardLogin({ redirectTo: "/observability" });
+
+  app.post("/dashboard-login", express.json(), (req, res) => {
+    const { username, password } = req.body ?? {};
+    const isAdmin =
+      username === (process.env.DASHBOARD_USER || "admin") &&
+      password === (process.env.DASHBOARD_PASS || "change-me");
+    if (!isAdmin) return res.status(401).json({ error: "invalid credentials" });
+    issueDashboardSession(req, res, `admin:${username}`);
+  });
+
   mountObservabilityDashboard(app, adapter, {
     users: [
       {
@@ -81,8 +103,24 @@ async function main() {
         role: "viewer", // sees traffic & errors, never request/response payloads
       },
     ],
-    // or plug into the host app's own auth instead (return a role or true):
-    // auth: (req) => (req.session?.user?.isAdmin ? "admin" : "viewer"),
+    // a shared secret alternative to users — Authorization: Basic <base64(:key)>:
+    // adminKey: process.env.DASHBOARD_ADMIN_KEY,
+
+    // reads the cookie POST /dashboard-login set above — no signing/verification
+    // done here, this demo just trusts the cookie's contents as-is (again: a real
+    // app should verify a signature here, not just read the raw value):
+    auth: (req) => {
+      const credential = readDashboardCredential(req);
+      if (!credential) return false;
+      const [role, username] = credential.split(":");
+      return role === "admin" ? "admin" : false;
+    },
+    // runs only after an identity is resolved — a place for logging/further
+    // restrictions based on who was actually let in:
+    postAuthGuard: (req, res, next) => {
+      console.log(`[dashboard] ${req.method} ${req.path} accessed by`, res.locals.observeUser);
+      next();
+    },
     ingestKey: process.env.REST_API_KEY,
   });
 
